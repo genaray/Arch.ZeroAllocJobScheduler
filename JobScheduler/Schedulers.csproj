@@ -32,6 +32,9 @@
 		<AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
 			<_Parameter1>Schedulers.Test</_Parameter1>
 		</AssemblyAttribute>
+        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+            <_Parameter1>Schedulers.Benchmarks</_Parameter1>
+        </AssemblyAttribute>
 	</ItemGroup>
 
 	<ItemGroup>
