@@ -25,7 +25,7 @@ internal class JobHandlePool
     // Allocate part of the handles for the main thread and the other part for other threads.
     // This way the main thread can consume handles without any synchronization overhead.
     private readonly ConcurrentQueue<IdWithGeneration> _freeHandlesOtherThreads;
-    private ushort MainThreadHandleCutoff;
+    private readonly ushort _mainThreadHandleCutoff;
 
     private void SwapQueues()
     {
@@ -41,15 +41,15 @@ internal class JobHandlePool
     /// <param name="size">Its maximum size.</param>
     public JobHandlePool(int size)
     {
-        MainThreadHandleCutoff = (ushort)(size * 0.5f); // 80% of the handles are for the main thread.
+        _mainThreadHandleCutoff = (ushort)(size * 0.5f); // 80% of the handles are for the main thread.
         _mainThreadFreeHandles = new();
         _freeHandlesOtherThreads = new();
-        _handleCache = new(MainThreadHandleCutoff);
-        _handleMain = new(MainThreadHandleCutoff);
+        _handleCache = new(_mainThreadHandleCutoff);
+        _handleMain = new(_mainThreadHandleCutoff);
         for (ushort handleId = 0; handleId < size; handleId++)
         {
             var newItem = new IdWithGeneration { id = handleId, generation = 0 };
-            if (handleId < MainThreadHandleCutoff)
+            if (handleId < _mainThreadHandleCutoff)
             {
                 _handleMain.Enqueue(newItem);
             }
@@ -117,7 +117,7 @@ internal class JobHandlePool
     {
         var handleId = handle.Index;
         var newItem = new IdWithGeneration { id = handleId, generation = handle.Generation };
-        if (handleId < MainThreadHandleCutoff)
+        if (handleId < _mainThreadHandleCutoff)
         {
             _mainThreadFreeHandles.Enqueue(newItem);
             TryOptimizeHandles();
