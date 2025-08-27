@@ -35,7 +35,7 @@ public interface IParallelJobProducer
 /// </summary>
 /// <typeparam name="T">Type of the </typeparam>
 /// <remarks>The reason we pass T instead of just IParallelJobProducer is because the compiler otherwise cannot inline it</remarks>
-public struct ParallelJobProducer<T> : IJob where T : struct, IParallelJobProducer
+public struct ParallelJobProducer<T> : IJob where T : IParallelJobProducer
 {
     private int _from;
     private readonly int _to;
@@ -63,6 +63,10 @@ public struct ParallelJobProducer<T> : IJob where T : struct, IParallelJobProduc
         _producer = producer;
         _onlySingle = onlySingle;
         _loopSize = loopSize;
+        if (_to - _from == 0)
+        {
+            throw new ArgumentException($"Invalid range from {_from} to {_to}");
+        }
         if (to - from == 1)
         {
             singleThreaded = true; // If the range is only 1, we can just run it single threaded
@@ -86,6 +90,10 @@ public struct ParallelJobProducer<T> : IJob where T : struct, IParallelJobProduc
         _producer = producer;
         _from = start;
         _to = end;
+        if (_to - _from == 0)
+        {
+            throw new ArgumentException($"Invalid range from {_from} to {_to}");
+        }
         _loopSize = loopSize;
         _onlySingle = onlySingle;
         _selfHandle = ParallelForJobCommon.GlobalScheduler!.Schedule(this, parent);

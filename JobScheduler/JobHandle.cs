@@ -50,7 +50,7 @@ public class JobHandlePool
         Parent = new ushort[MaxCount];
         Dependencies = new ushort[MaxCount][];
         DependenciesBackingArray = new ushort[MaxCount][];
-        const int DependencyCount = 10;
+        const int DependencyCount = 32;
         for (var i = 0; i < MaxCount; i++)
         {
             DependenciesBackingArray[i] = new ushort[DependencyCount];

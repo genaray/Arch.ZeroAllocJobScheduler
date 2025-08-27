@@ -21,6 +21,7 @@ public static class ParallelForEachJob
 
     /// <summary>
     /// Creates a ParallelJobProducer that executes the provided action on every item of the given collection.
+    /// Don't call with 0 long collections. Filter out before calling.
     /// </summary>
     /// <param name="data">The data to run the scheduler over</param>
     /// <param name="action">What to run</param>
@@ -44,6 +45,7 @@ public static class ParallelForEachJob
 
     /// <summary>
     /// Wrapper around <see cref="ParallelForEachJob.Create"/> that flushes the job and waits for it to complete.
+    /// Don't call with 0 long collections. Filter out before calling.
     /// </summary>
     public static void CreateFlushAndWait<T>(IEnumerable<T> source, Action<T> action)
     {
