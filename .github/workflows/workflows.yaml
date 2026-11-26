@@ -1,0 +1,275 @@
+name: "Continuous Integration"
+
+on:
+  push:
+    paths-ignore:
+      - '**/*.md'
+      - '**/*.gitignore'
+      - '**/*.gitattributes'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - '**/*.gitignore'
+      - '**/*.gitattributes'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (e.g. 2.0.0)'
+        required: true
+      release_notes:
+        description: 'Release Notes'
+        required: false
+      deploy_to_nuget:
+        description: 'Publish to nuget and github? (yes/no)'
+        required: true
+        default: 'no'
+
+# A new push to a pull request replaces the run of the old one. Runs on branches are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+  DOTNET_NOLOGO: true
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: false
+  DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: false
+  DOTNET_MULTILEVEL_LOOKUP: 0
+
+jobs:
+
+  # Building & Testing, on all systems and processor architectures the scheduler is used on.
+  # It is multithreaded code, so Debug and Release both matter: the optimizer changes what threads can observe.
+  build:
+    name: Build and test (${{ matrix.os }}, ${{ matrix.configuration }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    strategy:
+      matrix:
+        # ubuntu: x64, windows: x64, macos: arm64 (a weaker memory model than x64)
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        configuration: [Debug, Release]
+      fail-fast: false
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # Setting up .net
+    - name: Setup .NET SDK
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: |
+          8.0.x
+        cache: true
+        cache-dependency-path: '**/*.csproj'
+
+    # Build the library and the tests, which build the benchmarks too
+    - name: Build project
+      run: |
+        dotnet build JobScheduler/Schedulers.csproj --configuration ${{ matrix.configuration }}
+        dotnet build JobScheduler.Test/Schedulers.Test.csproj --configuration ${{ matrix.configuration }}
+
+    # Run tests
+    - name: Run tests
+      run: |
+        dotnet test JobScheduler.Test/Schedulers.Test.csproj --configuration ${{ matrix.configuration }} --no-build --logger trx --results-directory "TestResults"
+
+    # Upload test results
+    - name: Upload dotnet test results
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-results-${{ matrix.os }}-${{ matrix.configuration }}
+        path: TestResults/**/*.trx
+      # Use always() to always run this step to publish test results when there are test failures
+      if: ${{ always() }}
+
+  # Benchmarking. Two reports end up in the summary of the run, neither of them ever fails the build:
+  # - the difference to the last successful run on the default branch, to spot regressions
+  # - the difference to the last NuGet release, measured on the same machine in the same run
+  # Runs on the default branch, on manual runs and on pull requests with the label "benchmark", since a run takes a while
+  benchmark:
+    name: Benchmark
+    needs: build
+    if: github.event_name == 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || contains(github.event.pull_request.labels.*.name, 'benchmark')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # Setting up .net
+    - name: Setup .NET SDK
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: |
+          8.0.x
+        cache: true
+        cache-dependency-path: '**/*.csproj'
+
+    # The scenarios that are implemented for the current source and for the NuGet package
+    - name: Run benchmarks
+      run: |
+        dotnet run --project JobScheduler.Benchmarks/Schedulers.Benchmarks.csproj --configuration Release -- \
+          --job short --exporters json --artifacts benchmark-results \
+          --filter '*SchedulerComparisonBenchmark*' '*FrameBenchmark*' '*NewFeaturesBenchmark*' '*DotNetComparisonBenchmark*' '*DotNetFrameBenchmark*'
+
+    # The same scenarios against the last NuGet release
+    - name: Run benchmarks of the NuGet package
+      run: |
+        dotnet run --project JobScheduler.Benchmarks.Baseline/Schedulers.Benchmarks.Baseline.csproj --configuration Release -- \
+          --job short --exporters json --artifacts nuget-results \
+          --filter '*SchedulerComparisonBenchmark*' '*FrameBenchmark*'
+
+    # How many jobs does an idle scheduler take away from the CPU, and how fast is the first job after a pause
+    - name: Run report
+      run: |
+        dotnet run --project JobScheduler.Benchmarks/Schedulers.Benchmarks.csproj --configuration Release -- report | tee benchmark-results/report.txt
+        dotnet run --project JobScheduler.Benchmarks.Baseline/Schedulers.Benchmarks.Baseline.csproj --configuration Release -- report | tee nuget-results/report.txt
+
+    # Download the results of the last successful run on the default branch, there are none before the first one
+    - name: Download baseline benchmark results
+      run: |
+        run_id=$(gh run list --workflow "${{ github.workflow }}" --branch "${{ github.event.repository.default_branch }}" --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+        if [ -n "$run_id" ]; then
+          gh run download "$run_id" --name benchmark-results --dir baseline-results || echo "The last successful run has no benchmark results."
+        else
+          echo "There is no successful run on the default branch yet."
+        fi
+
+    # Show the differences in the summary of this run
+    - name: Compare benchmark results
+      run: |
+        python3 .github/scripts/compare-benchmarks.py baseline-results benchmark-results/results "Benchmarks" "the last successful run on the default branch" | tee -a "$GITHUB_STEP_SUMMARY"
+        echo | tee -a "$GITHUB_STEP_SUMMARY"
+        python3 .github/scripts/compare-benchmarks.py nuget-results/results benchmark-results/results "Compared with the last NuGet release" "the last NuGet release, measured in this run" | tee -a "$GITHUB_STEP_SUMMARY"
+        echo | tee -a "$GITHUB_STEP_SUMMARY"
+        printf '## Idle workers\n\n```\n%s\n```\n\nThe last NuGet release:\n\n```\n%s\n```\n' "$(cat benchmark-results/report.txt)" "$(cat nuget-results/report.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+    # Upload the results, so the next run can compare against them
+    - name: Upload benchmark results
+      uses: actions/upload-artifact@v4
+      with:
+        name: benchmark-results
+        path: benchmark-results/results/
+
+  # Packing the nuget
+  pack:
+    name: Pack NuGet
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.deploy_to_nuget == 'yes'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.event.inputs.version }}
+      RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Setting up .net
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+
+      # Stops before anything is built if the version is not a semantic version, e.g. 2.0.0 or 2.1.0-beta.1
+      - name: Check version
+        run: |
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "'$VERSION' is not a version like 2.0.0 or 2.1.0-beta.1"
+            exit 1
+          fi
+
+      # Restore
+      - name: Restore dependencies
+        run: dotnet restore JobScheduler/Schedulers.csproj
+
+      # Packing, the readme is part of the project and ends up in the package.
+      # MSBuild reads semicolons in a property as separators, so they are escaped. New lines become spaces.
+      - name: Pack
+        run: |
+          RELEASE_NOTES=$(printf '%s' "$RELEASE_NOTES" | tr '\n' ' ' | sed 's/;/%3B/g')
+          dotnet pack JobScheduler/Schedulers.csproj --no-restore --configuration Release \
+            --include-symbols \
+            -p:Version="$VERSION" \
+            -p:PackageReleaseNotes="$RELEASE_NOTES" \
+            -o ./nupkg
+
+      # Uploading artifacts
+      - name: Upload NuGet packages (nupkg + snupkg)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget
+          path: ./nupkg/*.*nupkg
+
+  # Deployment to nuget, github packages and a github release
+  deploy:
+    name: Deploy NuGet and Release
+    needs: pack
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.deploy_to_nuget == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ github.event.inputs.version }}
+      RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+
+    steps:
+
+      # Downloading nugets
+      - name: Download NuGet packages
+        uses: actions/download-artifact@v4
+        with:
+          name: nuget
+          path: ./nupkg
+
+      # Pushing to nuget the nupkg & snupkg for symbols
+      - name: Push to NuGet
+        run: |
+          dotnet nuget push "./nupkg/*.nupkg" \
+            --api-key ${{ secrets.NUGET_API_KEY }} \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+          dotnet nuget push "./nupkg/*.snupkg" \
+            --api-key ${{ secrets.NUGET_API_KEY }} \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+      # Upload to github pkgs
+      - name: Push to GitHub Packages
+        run: |
+          dotnet nuget push "./nupkg/*.nupkg" \
+            --api-key ${{ secrets.GITHUB_TOKEN }} \
+            --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" \
+            --skip-duplicate
+
+      # Creating a github release. Versions with a suffix (alpha, beta, rc) are marked as pre-release.
+      # The notes come from the input, followed by the changelog that github generates, grouped as in .github/release.yml
+      - name: Create GitHub Release & Upload Artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: v${{ env.VERSION }}
+          body: ${{ env.RELEASE_NOTES }}
+          generate_release_notes: true
+          prerelease: ${{ contains(env.VERSION, '-') }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            ./nupkg/*.nupkg
+            ./nupkg/*.snupkg
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

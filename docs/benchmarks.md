@@ -1,10 +1,10 @@
-# Performance: ZeroAllocJobScheduler 1.1.2 vs. this version
+# Performance: ZeroAllocJobScheduler 1.1.2 vs. 2.0.0
 
 ## Setup
 
 - BenchmarkDotNet 0.13.9, net8.0, `--job short` (3 warmups, 3 measured iterations, one launch).
 - Intel Core Ultra 7 155H laptop, WSL2 on Windows, 22 logical processors.
-- Both variants ran the same scenarios with the same job code. 1.1.2 is the NuGet package (`JobScheduler.Benchmarks.Baseline`), the other is a project reference (`JobScheduler.Benchmarks`). The package got `MaxExpectedConcurrentJobs` high enough not to allocate.
+- Both variants ran the same scenarios with the same job code. 1.1.2 is the NuGet package (`JobScheduler.Benchmarks.Baseline`), the other is a project reference to version 2.0.0 (`JobScheduler.Benchmarks`). The package got `MaxExpectedConcurrentJobs` high enough not to allocate.
 - Each variant ran **once**, one after the other. The runs are short and the machine is a laptop, so repeated runs vary by up to a third.
 - 🟢 is 10% or more faster, 🔴 is 10% or more slower, ⚪ is within 10%. ⚠️ means that the standard deviation of one of the two runs is more than 15% of its mean, so the row is noisy.
 - "Alloc" is managed bytes per operation. A few bytes are measurement noise.
@@ -25,6 +25,7 @@
 | Idle CPU usage | equal (both versions sleep, 0 ms in 2 s) |
 | SIMD batches (`IJobParallelForBatch`) | about 58% faster than the same loop with one index at a time (new) |
 | Cancellation, exceptions in jobs, generations, multiple dependencies | new, not in 1.1.2 |
+| Versus `Parallel.For`, `Task` and `ThreadPool` | faster for large ranges (86% vs. `Parallel.For`, 28% vs. a range partitioner at 1,000,000 elements) and for many queries (33–58%), 30–43% faster for 20,000 jobs, no allocation. Slower than `ThreadPool` for 1,000 empty work items (+23%) and much slower than inline `ContinueWith` chains (+357% at 1,000 steps), see [Compared with .NET](#compared-with-net) |
 
 ## Results
 
@@ -32,7 +33,7 @@
 
 Jobs that do nothing, so the scheduler is measured. `Count` is the number of jobs, parallel-for processes `Count * 50` elements.
 
-| Benchmark | 1.1.2 | This version | Change | Alloc 1.1.2 | Alloc now |
+| Benchmark | 1.1.2 | 2.0.0 | Change | Alloc 1.1.2 | Alloc 2.0.0 |
 |---|---:|---:|---:|---:|---:|
 | `ManyJobs(Count: 100)` | 1.29 ms | 45.75 µs | 🟢 -96% | 1 B | 0 |
 | `ManyJobs(Count: 1000)` | 5.03 ms | 330.51 µs | 🟢 -93% | 6 B | 0 |
@@ -62,7 +63,7 @@ Jobs that do nothing, so the scheduler is measured. `Count` is the number of job
 
 What a game frame looks like. `Size` queries of 2,000 elements, `Size * 10` jobs of about 3 µs, and one parallel-for over `Size * 1000` elements with 100 iterations of math each.
 
-| Benchmark | 1.1.2 | This version | Change | Alloc 1.1.2 | Alloc now |
+| Benchmark | 1.1.2 | 2.0.0 | Change | Alloc 1.1.2 | Alloc 2.0.0 |
 |---|---:|---:|---:|---:|---:|
 | `SmallParallelFors(Size: 10)` | 1.10 ms | 243.50 µs | 🟢 -78% | 1 B | 0 |
 | `SmallParallelFors(Size: 100)` | 10.39 ms | 1.97 ms | 🟢 -81% | 12 B | 3 B |
@@ -77,7 +78,7 @@ What a game frame looks like. `Size` queries of 2,000 elements, `Size * 10` jobs
 
 Not available in 1.1.2, so there is nothing to compare with.
 
-| Benchmark | This version | Alloc |
+| Benchmark | 2.0.0 | Alloc |
 |---|---:|---:|
 | `ParallelFor_PerIndex` (1,000,000 elements, one index at a time) | 284.80 µs to 259.80 µs | 0 |
 | `ParallelFor_SimdBatches` (the same, SIMD batches of 256) | 113.60 µs to 106.50 µs | 0 |
@@ -93,7 +94,7 @@ Not available in 1.1.2, so there is nothing to compare with.
 
 BenchmarkDotNet cannot measure these, `dotnet run -c Release -- report` does, in both projects. Medians over 300 samples.
 
-| | 1.1.2 | This version | Change |
+| | 1.1.2 | 2.0.0 | Change |
 |---|---:|---:|---:|
 | CPU time of an idle scheduler in 2 s | 0 ms | 0 ms | ⚪ 0% |
 | First job after a pause of 50 µs (median) | 46.4 µs | 8.7 µs | 🟢 -81% |
@@ -108,6 +109,32 @@ How fast a parallel-for with 5 µs indices stops after `Cancel` (this version on
 | Median | 465 µs | 473 µs | 1.77 ms | 21.75 ms |
 
 A running job stops at the end of its batch, so the batch size is the reaction time. The default is 64.
+
+## Compared with .NET
+
+How does it compare with what comes with .NET? The scheduler against `Parallel.For`, `Task` and the `ThreadPool`, on the same machine and with the same settings. The .NET variants use cached delegates and work items, so they allocate as little as they can. The change is the scheduler relative to the .NET variant.
+
+| Benchmark | .NET | Scheduler | Change | Alloc .NET | Alloc scheduler |
+|---|---:|---:|---:|---:|---:|
+| `ThreadPool work items vs. Schedule + Wait (Count: 1000)` | 218.23 µs | 269.00 µs | 🔴 +23% | 1 B | 0 |
+| `Task.Run + WaitAll vs. Schedule + Wait (Count: 1000)` | 269.72 µs | 269.00 µs | ⚪ +0% | 70.4 KB | 0 |
+| `ThreadPool work items vs. Schedule + Wait (Count: 20000)` | 5.63 ms | 3.94 ms | 🟢 -30% | 8 B | 3 B |
+| `Task.Run + WaitAll vs. Schedule + Wait (Count: 20000)` | 6.96 ms | 3.94 ms | 🟢 -43% | 1.4 MB | 3 B |
+| `Parallel.For vs. ScheduleParallelFor, 50,000 elements` | 146.14 µs | 45.71 µs | 🟢 -69% | 4.3 KB | 0 |
+| `Parallel.ForEach + range partitioner vs. ScheduleParallelFor, 50,000 elements` | 42.44 µs | 45.71 µs | ⚪ +8% | 4.5 KB | 0 |
+| `Parallel.For vs. ScheduleParallelFor, 1,000,000 elements` | 1.42 ms | 193.98 µs | 🟢 -86% | 6.0 KB | 0 |
+| `Parallel.ForEach + range partitioner vs. ScheduleParallelFor, 1,000,000 elements` | 269.59 µs | 193.98 µs | 🟢 -28% | 5.6 KB | 0 |
+| `Task.ContinueWith chain vs. dependency chain (Count: 1000)` | 94.50 µs | 432.00 µs | 🔴 +357% | 109.4 KB | 0 |
+| `Task.ContinueWith chain vs. dependency chain (Count: 20000)` | 5.99 ms | 6.95 ms | 🔴 +16% | 2.1 MB | 8 B |
+| `Parallel.For one after the other vs. all queries at once (Queries: 10)` | 381.80 µs | 254.40 µs | 🟢 -33% ⚠️ | 31.5 KB | 0 |
+| `Parallel.For one after the other vs. all queries at once (Queries: 100)` | 5.07 ms | 2.12 ms | 🟢 -58% ⚠️ | 318.7 KB | 3 B |
+
+- **Many jobs**: `ThreadPool` is a little faster for 1,000 empty work items and slower for 20,000. `Task.Run` is equal or slower and allocates about 72 bytes per task, 1.4 MB for 20,000.
+- **Parallel-for**: `Parallel.For` with a delegate per index is several times slower for large ranges. `Parallel.ForEach` with a range partitioner is the right tool for plain loops, and it is close: about as fast for 50,000 elements, 1.4 times slower for a million. Both allocate a few KB per call.
+- **Chains**: `ContinueWith` with `ExecuteSynchronously` runs every step inline on the thread that finished the one before, without handing anything over. That is faster than the scheduler for short chains, but it allocates 112 bytes per step. Dependent jobs always go through the queues here.
+- **Frames**: with many queries the scheduler runs them at the same time, `Parallel.For` blocks and runs them one after the other.
+- `Parallel.For` with an empty body takes 25 to 70 microseconds, because it hands out few large ranges, not one job per iteration. That is not the same work, so it is not in the table.
+- The scheduler never allocates in these scenarios (a few bytes are noise), every .NET variant does.
 
 ## Caveats
 

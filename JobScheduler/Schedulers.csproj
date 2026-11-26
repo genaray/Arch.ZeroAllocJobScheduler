@@ -14,11 +14,12 @@
 
         <PackageId>ZeroAllocJobScheduler</PackageId>
         <Title>ZeroAllocJobScheduler</Title>
-        <Version>1.2.0</Version>
+        <Version>2.0.0</Version>
         <Authors>genaray</Authors>
         <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
         <Description>A high performance alloc free Job/Task Scheduler.</Description>
-        <PackageReleaseNotes>Huge refactoring for improved performance and a smaller codebase. </PackageReleaseNotes>
+        <PackageReleaseNotes>2.0.0: New API (Schedule, Flush, Wait), multiple dependencies, parallel-for and SIMD batches, cancellation, exception handling, struct jobs without boxing, idle workers that sleep, safe recycled handles.</PackageReleaseNotes>
         <PackageTags>c#;.net;.net6;.net7;gamedev; game-development; game-engine; jobs; tasks;</PackageTags>
 
         <PackageProjectUrl>https://github.com/genaray/ZeroAllocJobScheduler</PackageProjectUrl>
@@ -32,6 +33,10 @@
 		<AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
 			<_Parameter1>Schedulers.Test</_Parameter1>
 		</AssemblyAttribute>
+	</ItemGroup>
+
+	<ItemGroup>
+		<None Include="..\README.md" Pack="true" PackagePath="\" />
 	</ItemGroup>
 
 	<ItemGroup>

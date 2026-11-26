@@ -3,6 +3,7 @@
 [![Nuget](https://img.shields.io/nuget/v/ZeroAllocJobScheduler?style=for-the-badge)](https://www.nuget.org/packages/ZeroAllocJobScheduler/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=for-the-badge)](https://opensource.org/licenses/Apache-2.0)
 ![C#](https://img.shields.io/badge/c%23-%23239120.svg?style=for-the-badge&logo=c-sharp&logoColor=white)
+[![Build](https://img.shields.io/github/actions/workflow/status/genaray/ZeroAllocJobScheduler/workflows.yaml?style=for-the-badge)](https://github.com/genaray/ZeroAllocJobScheduler/actions)
 
 A high-performance, allocation-free C# job scheduler for game development and data-oriented programming. It runs the parallel work of [Arch](https://github.com/genaray/Arch), the ECS, but fits any game loop.
 
@@ -15,11 +16,8 @@ A high-performance, allocation-free C# job scheduler for game development and da
 
 Download the [package](https://www.nuget.org/packages/ZeroAllocJobScheduler/) and get started today!
 ```console
-dotnet add PROJECT package ZeroAllocJobScheduler
+dotnet add PROJECT package ZeroAllocJobScheduler --version 2.0.0
 ```
-
-> [!NOTE]
-> This README describes the current source (version 1.2.0). The API differs from the 1.1.x packages on NuGet, see [how it works](docs/how-it-works.md) and the [benchmarks](docs/benchmarks.md) for a comparison.
 
 # ⏩ Quickstart
 
@@ -28,12 +26,13 @@ Let's say you want to run some work on all your cores... sounds complicated? It'
 ```cs
 using Schedulers;
 
+// A job is a class or a struct
 public struct HelloJob : IJob
 {
     public void Execute() => Console.WriteLine("Hello from a worker!");
 }
 
-using var scheduler = new JobScheduler();   // one worker per processor
+using var scheduler = new JobScheduler();           // one worker per processor
 
 var handle = scheduler.Schedule(new HelloJob());    // prepares the job
 scheduler.Flush(handle);                            // hands it to the workers
@@ -65,9 +64,9 @@ That is all you need to start. If you want to know more about the techniques und
 
 ## 🔗 Dependencies and children
 ```cs
-var load = scheduler.Schedule(loadJob);
-var physics = scheduler.Schedule(physicsJob);
-var render = scheduler.Schedule(renderJob);
+var load = scheduler.Schedule(new LoadJob());
+var physics = scheduler.Schedule(new PhysicsJob());
+var render = scheduler.Schedule(new RenderJob());
 scheduler.AddDependency(render, load);              // render waits for load AND physics
 scheduler.AddDependency(render, physics);
 
@@ -75,27 +74,36 @@ scheduler.Flush(load);                              // flush the jobs without de
 scheduler.Flush(physics);
 scheduler.Wait(render);
 
-var child = scheduler.Schedule(childJob, parent);   // waiting for the parent also waits for its children
+var parent = scheduler.Schedule(new ParentJob());
+var child = scheduler.Schedule(new ChildJob(), parent);   // waiting for the parent also waits for its children
+scheduler.Flush(parent);
+scheduler.Flush(child);
+scheduler.Wait(parent);
 ```
 
 ## 🧮 Parallel-for
 ```cs
+using Schedulers.Utils;
+
 public struct Scale : IJobParallelFor
 {
     public float[] Data;
     public void Execute(int index) => Data[index] *= 2f;
 }
 
+var data = new float[100_000];
 var handle = scheduler.ScheduleParallelFor(new Scale { Data = data }, data.Length);
 scheduler.Flush(handle);
 scheduler.Wait(handle);
 ```
 Implement `IJobParallelForBatch` and use `ScheduleParallelForBatch` to receive `Execute(int start, int count)` with whole batches, for example to work with SIMD.
+Like every other handle, the result can be waited for, cancelled and used for dependencies.
 
 ## 🛑 Cancellation
 ```cs
 scheduler.Cancel(handle);                           // skips jobs that did not start, including children and dependents
-if (scheduler.IsCancelled(handle)) return;          // lets a running job stop by itself
+
+if (scheduler.IsCancelled(handle)) return;          // lets a running job stop by itself, when it has its handle
 ```
 
 ## 💥 Exceptions
@@ -103,12 +111,14 @@ if (scheduler.IsCancelled(handle)) return;          // lets a running job stop b
 try { scheduler.Wait(handle); }
 catch (AggregateException e) { /* the exceptions of the jobs that threw */ }
 
-scheduler.JobExceptionHandler = exception => Log(exception);   // or get notified right away
+scheduler.JobExceptionHandler = exception => Console.WriteLine(exception);   // or get notified right away
 ```
 
 ## 😴 Idle workers
 Workers without jobs look for work for a short time and then sleep. How long is chosen from the wake-up time of your machine. To override that:
 ```cs
+using Schedulers.Idle;
+
 var scheduler = new JobScheduler(0, new FixedIdleSpinPolicy(TimeSpan.FromMilliseconds(0.1)));   // or your own IIdleSpinPolicy
 ```
 
@@ -129,6 +139,8 @@ Care is taken to find a healthy balance between CPU performance, memory and an i
 
 Measured against the last NuGet release with BenchmarkDotNet on one laptop, so take the numbers as an order of magnitude.
 
+Compared with `Parallel.For`, `Task` and the `ThreadPool` it allocates nothing where they allocate kilobytes to megabytes, and it is faster for large ranges and for many queries at once. It is not faster everywhere: `ThreadPool` work items are a bit faster for 1,000 empty jobs, and `Task.ContinueWith` chains that run inline beat a short chain of dependent jobs.
+
 Have a look at the [benchmarks](docs/benchmarks.md) for all scenarios, and how they were measured!
 
 # 📖 Documentation
@@ -146,6 +158,7 @@ Have a look at the [benchmarks](docs/benchmarks.md) for all scenarios, and how t
 # 🛠️ Contributing
 Found a bug, or have an idea? Open an issue or a pull request! The solution contains the tests (`JobScheduler.Test`) and the benchmarks (`JobScheduler.Benchmarks`, and `JobScheduler.Benchmarks.Baseline` for the NuGet package).
 Please run the tests before you send a pull request, they include stress tests for the threading code.
+Every push is built and tested on Linux, Windows and macOS. A pull request with the label `benchmark` also runs the benchmarks. A release is made by starting the workflow by hand: enter the version and the release notes, and choose to publish. It pushes the package to NuGet and GitHub, and creates the GitHub release.
 
 # 📄 License
 Apache 2.0, see [LICENSE](LICENSE.MD).

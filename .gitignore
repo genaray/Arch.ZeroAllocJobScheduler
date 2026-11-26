@@ -421,3 +421,7 @@ FodyWeavers.xsd
 
 # JetBrains Rider
 *.sln.iml
+# CI benchmark results
+benchmark-results/
+nuget-results/
+baseline-results/
