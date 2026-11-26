@@ -13,6 +13,7 @@
 internal class CircularArray<T>
 {
     private readonly int _logSize;
+    private readonly long _mask;
     private readonly T[] _segment;
 
     /// <summary>
@@ -23,6 +24,7 @@ internal class CircularArray<T>
     public CircularArray(int logSize)
     {
         _logSize = logSize;
+        _mask = Capacity - 1;
         _segment = new T[Capacity];
     }
 
@@ -43,9 +45,9 @@ internal class CircularArray<T>
     public T this[long i]
     {
         // equivalent to get(long i) in Chase and Lev
-        get => _segment[i % Capacity];
+        get => _segment[(int)(i & _mask)];
         // equivalent to put(long i, Object o) in Chase and Lev
-        set => _segment[i % Capacity] = value;
+        set => _segment[(int)(i & _mask)] = value;
     }
 
     /// <summary>

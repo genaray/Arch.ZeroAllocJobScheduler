@@ -1,138 +1,151 @@
-# ZeroAllocJobScheduler
+![ZeroAllocJobScheduler](docs/zeroallocjobscheduler-banner.png)
 [![Maintenance](https://img.shields.io/badge/Maintained%3F-yes-green.svg?style=for-the-badge)](https://GitHub.com/Naereen/StrapDown.js/graphs/commit-activity)
 [![Nuget](https://img.shields.io/nuget/v/ZeroAllocJobScheduler?style=for-the-badge)](https://www.nuget.org/packages/ZeroAllocJobScheduler/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=for-the-badge)](https://opensource.org/licenses/Apache-2.0)
 ![C#](https://img.shields.io/badge/c%23-%23239120.svg?style=for-the-badge&logo=c-sharp&logoColor=white)
 
-A high-performance alloc-free C# job scheduler.  
-Schedules and executes jobs on a set of worker threads with automatic pooling of internal handles.
+A high-performance, allocation-free C# job scheduler for game development and data-oriented programming. It runs the parallel work of [Arch](https://github.com/genaray/Arch), the ECS, but fits any game loop.
 
-# Usage
+- 🏎️ **_FAST_** > Work stealing, lock-free queues and cache-friendly data. A small job costs a fraction of a microsecond to schedule and finish!
+- ♻️ **_ZERO ALLOC_** > Scheduling, waiting, dependencies and parallel-for do not create garbage, and tests make sure it stays that way.
+- 😴 **_POLITE_** > Idle workers sleep, so your game keeps its CPU for rendering, audio and the rest. No spinning cores!
+- 🤏 **_BARE MINIMUM_** > Three calls to remember: `Schedule`, `Flush`, `Wait`. Not bloated, no hidden costs.
+- 🧩 **_COMPLETE_** > Dependencies, child jobs, parallel-for, SIMD batches, cancellation and exception handling are included.
+- 🚢 **_SUPPORT_** > Targets .NetStandard 2.1, so it runs on .Net 6 and 8 and may be used with Unity or Godot!
 
-```csharp
+Download the [package](https://www.nuget.org/packages/ZeroAllocJobScheduler/) and get started today!
+```console
+dotnet add PROJECT package ZeroAllocJobScheduler
+```
 
-public class HeavyCalculation : IJob
+> [!NOTE]
+> This README describes the current source (version 1.2.0). The API differs from the 1.1.x packages on NuGet, see [how it works](docs/how-it-works.md) and the [benchmarks](docs/benchmarks.md) for a comparison.
+
+# ⏩ Quickstart
+
+Let's say you want to run some work on all your cores... sounds complicated? It's not! Create a scheduler, schedule a job, flush it and wait for it.
+
+```cs
+using Schedulers;
+
+public struct HelloJob : IJob
 {
-  public void Execute()
-  {
-    Thread.Sleep(50);  // Simulate heavy work
-    Console.WriteLine("Done");
-  }
+    public void Execute() => Console.WriteLine("Hello from a worker!");
 }
 
-// Create a new Scheduler, which you should keep the lifetime of your program. This is the only API call that will allocate or generate garbage.
-var scheduler = new JobScheduler(new JobScheduler.Config()
+using var scheduler = new JobScheduler();   // one worker per processor
+
+var handle = scheduler.Schedule(new HelloJob());    // prepares the job
+scheduler.Flush(handle);                            // hands it to the workers
+scheduler.Wait(handle);                             // returns when it is done, and helps working meanwhile
+```
+> [!NOTE]
+> Keep one scheduler for the lifetime of your program. Creating it is the only part that allocates. Jobs can be structs or classes.
+
+# 💡 Highlights
+
+That is all you need to start. If you want to know more about the techniques under the hood, read [how it works](docs/how-it-works.md). There's more to explore, for example...
+
+## 🤝 Our promise
+- [x] Bare minimum - No overengineering, no hidden costs
+- [x] Incredibly fast and allocation free
+- [x] No busy waiting, an idle scheduler uses no CPU
+- [x] Every feature is tested, including stress tests for the threading code
+
+## 🚀 Features
+- [x] Jobs as classes or as structs, without boxing
+- [x] Dependencies: a job can wait for any number of other jobs
+- [x] Child jobs: wait for a parent and you wait for its children
+- [x] Parallel-for over ranges, with optional SIMD batches
+- [x] Cancellation of jobs, including children and dependents
+- [x] Exceptions in jobs do not kill workers, and surface where you wait
+- [x] Safe, recycled handles: old handles are recognized
+- [x] Idle policy that adapts to your machine, and can be replaced
+- And much more... 
+
+## 🔗 Dependencies and children
+```cs
+var load = scheduler.Schedule(loadJob);
+var physics = scheduler.Schedule(physicsJob);
+var render = scheduler.Schedule(renderJob);
+scheduler.AddDependency(render, load);              // render waits for load AND physics
+scheduler.AddDependency(render, physics);
+
+scheduler.Flush(load);                              // flush the jobs without dependencies, the rest follows
+scheduler.Flush(physics);
+scheduler.Wait(render);
+
+var child = scheduler.Schedule(childJob, parent);   // waiting for the parent also waits for its children
+```
+
+## 🧮 Parallel-for
+```cs
+public struct Scale : IJobParallelFor
 {
-    // Names the process "MyProgram0", "MyProgram1", etc.
-    ThreadPrefixName = "MyProgram",
-
-    // Automatically chooses threads based on your processor count
-    ThreadCount = 0,
-
-    // The amount of jobs that can exist in the queue at once without the scheduler spontaneously allocating and generating garbage.
-    // Past this number, the scheduler is no longer Zero-Alloc!
-    // Higher numbers slightly decrease performance and increase memory consumption, so keep this on the lowest possible end for your application.
-    MaxExpectedConcurrentJobs = 64,
-
-    // Enables or disables strict allocation mode: if more jobs are scheduled at once than MaxExpectedConcurrentJobs, it throws an error.
-    // Not recommended for production code, but good for debugging allocation issues.
-    StrictAllocationMode = false,
-});
-
-// You need to pool/create jobs by yourself. This will, of course, allocate, so cache and reuse the jobs.
-var firstJob = new HeavyCalculation();  
-var firstHandle = scheduler.Schedule(firstJob); // Schedules job locally
-
-scheduler.Flush();                              // Dispatches all scheduled jobs to the worker threads
-firstHandle.Complete();                         // Blocks the thread until the job is complete.
-
-// Call Dispose at program exit, which shuts down all worker threads
-scheduler.Dispose();                
-```
-
-# Dependencies
-
-To set a sequential dependency on a job, simply pass a created `JobHandle` to `JobScheduler.Schedule(job, dependency)`.
-
-```csharp
-var handle1 = scheduler.Schedule(job1);
-var handle2 = scheduler.Schedule(job2, handle1);    // job2 will only begin execution once job1 is complete!
-scheduler.Flush();
-```
-
-# Multiple dependencies
-
-Use `Scheduler.CombineDependencies(JobHandle[] handles)` to get a new handle that depends on the handles in parallel. That handle can then be passed into future `Schedule` call as a dependency itself!
-
-```csharp
-// You must create the array of handles, and handle caching/storage yourself.
-JobHandle[] handles = new JobHandle[2];
-
-handles[0] = Scheduler.Schedule(job1);
-handles[1] = Scheduler.Schedule(job2);
-JobHandle combinedHandle = Scheduler.CombineDependencies(handles);          // Combines all handles into the array into one
-
-var dependantHandle = Scheduler.Schedule(job3, combinedHandle);             // job3 now depends on job1 and job2.
-                                                                            // job1 and job2 can Complete() in parallel, but job3 can only run once both are complete.
-
-dependantHandle.Complete();                                                 // Blocks the main thread until all three tasks are complete.
-```
-
-
-# Bulk complete
-
-Rather than using `CombineDependencies()`, if you just need to block the main thread until a list of handles are complete, you can use this syntax:
-
-```csharp
-JobHandle.CompleteAll(JobHandle[] handles);                     // Waits for all JobHandles to finish, and blocks the main thread until they each complete (in any order)
-JobHandle.CompleteAll(List<JobHandle> handles);
-```
-
-Or, if you don't want to maintain a list or array, you can just call `handle.Complete()` on all your handles, in any order.
-
-
-# Parallel-For support
-
-Instead of `IJob`, you may extend your class from `IJobParallelFor` to implement foreach-style indexing on a job. This is useful for when you have very many small operations, and it would be inefficient to schedule a whole job for each one; for example, iterating through a giant set of data.
-
-Define an `IJobParallelFor` like so:
-
-```csharp
-public class ManyCalculations : IJobParallelFor
-{
-  // Execute will be called for each i for the specified amount
-  public void Execute(int i)
-  {
-    // ... do some operation with i here
-  }
-
-  // Finish will be called once all operations are completed.
-  public void Finish()
-  {
-    Debug.Log("All done!");
-  }
-
-  // BatchSize is a measure of how "complicated" your operations are. Detailed below.
-  public int BatchSize => 32;
-
-  // Restrict the number of spawned jobs to decrease memory usage and overhead. Keep this at 0 to use the Scheduler's number of active threads (recommended).
-  public int ThreadCount => 0;
+    public float[] Data;
+    public void Execute(int index) => Data[index] *= 2f;
 }
 
+var handle = scheduler.ScheduleParallelFor(new Scale { Data = data }, data.Length);
+scheduler.Flush(handle);
+scheduler.Wait(handle);
+```
+Implement `IJobParallelForBatch` and use `ScheduleParallelForBatch` to receive `Execute(int start, int count)` with whole batches, for example to work with SIMD.
+
+## 🛑 Cancellation
+```cs
+scheduler.Cancel(handle);                           // skips jobs that did not start, including children and dependents
+if (scheduler.IsCancelled(handle)) return;          // lets a running job stop by itself
 ```
 
-Run your `IJobParallelFor` with this syntax:
+## 💥 Exceptions
+```cs
+try { scheduler.Wait(handle); }
+catch (AggregateException e) { /* the exceptions of the jobs that threw */ }
 
-
-```csharp
-var job = new ManyCalculations();
-var handle = scheduler.Schedule(job, 512); // Execute will be called 512 times
-
-
+scheduler.JobExceptionHandler = exception => Log(exception);   // or get notified right away
 ```
 
-However, there are several caveats:
+## 😴 Idle workers
+Workers without jobs look for work for a short time and then sleep. How long is chosen from the wake-up time of your machine. To override that:
+```cs
+var scheduler = new JobScheduler(0, new FixedIdleSpinPolicy(TimeSpan.FromMilliseconds(0.1)));   // or your own IIdleSpinPolicy
+```
 
-* Don't overuse `IJobParallelFor`. In general, over-parallelization is a bad thing. Only schedule your job in parallel if it is truly iterating a huge amount of times, and make sure to always profile when dealing with multithreaded code.
-* You must choose a sane `BatchSize` for the work inside your job. If you have very many small tasks that complete very quickly, a higher batch size will dispatch more indices to each thread at once, minimizing scheduler overhead. On the other hand, if you have complicated (or mixed-complexity) tasks, a smaller batch size will maximize the ability for threads to use work-stealing and thus might complete faster. The only way to know what batch size to use is to profile your code and see what's faster!
-* Scheduling just a single `IJobParallelFor` actually schedules `ThreadCount` jobs on the backend, decreasing the jobs pool. If you make a lot of these, the amount of jobs in play could quickly increase. For example, on a 16-core CPU, with default settings, spawning 8 `IJobParallelFor` would spawn 128 jobs on the backend. The scheduler can certainly handle it, but you'll probably want to keep an eye on `MaxExpectedCurrentJobs` if you want to keep the scheduler truly zero-allocation.
+# 🚀 Performance
+The scheduler is built for the jobs of a game frame: many small ones, a few big ones, and a lot of parallel-for.
+Care is taken to find a healthy balance between CPU performance, memory and an idle machine.
+
+| Scenario | NuGet 1.1.2 | Now | |
+|---|---:|---:|---:|
+| 20,000 independent jobs | 68.8 ms | 4.2 ms | **16x** |
+| One job that waits for 1,000 jobs | 5.2 ms | 0.35 ms | **15x** |
+| 100 parallel-fors of 2,000 elements, like a frame of queries | 10.4 ms | 2.0 ms | **5x** |
+| Parallel-for over 1,000,000 elements | 1.8 ms | 0.29 ms | **6x** |
+| Chain of 20,000 dependent jobs | 21.4 ms | 7.8 ms | **2.7x** |
+| First job after a pause of 2 ms | 250 us | 53 us | **5x** |
+| Allocation for 20,000 struct jobs | 480 KB | 0 | |
+| CPU usage while idle | 0 | 0 | |
+
+Measured against the last NuGet release with BenchmarkDotNet on one laptop, so take the numbers as an order of magnitude.
+
+Have a look at the [benchmarks](docs/benchmarks.md) for all scenarios, and how they were measured!
+
+# 📖 Documentation
+- 🔍 [How it works](docs/how-it-works.md) > What happens to a job, and why it is fast.
+- 📊 [Benchmarks](docs/benchmarks.md) > Every scenario, compared with the last NuGet release.
+
+# ⚠️ Good to know
+- At most 65,535 jobs can be scheduled and unfinished at the same time.
+- Handles are recycled once their job has finished. Using an old handle is safe: waiting for it returns at once, cancelling it does nothing and flushing it throws.
+- `Wait` also executes jobs on the calling thread, which may include jobs you did not wait for.
+- Running jobs are never interrupted, cancellation is cooperative.
+- The tests and benchmarks ran on Linux x64 with .Net 8 so far. ARM64 and Windows are not covered yet.
+- `IParallelJobProducer` and `ParallelJobProducer<T>` still work but are obsolete. Use `IJobParallelForBatch` instead.
+
+# 🛠️ Contributing
+Found a bug, or have an idea? Open an issue or a pull request! The solution contains the tests (`JobScheduler.Test`) and the benchmarks (`JobScheduler.Benchmarks`, and `JobScheduler.Benchmarks.Baseline` for the NuGet package).
+Please run the tests before you send a pull request, they include stress tests for the threading code.
+
+# 📄 License
+Apache 2.0, see [LICENSE](LICENSE.MD).

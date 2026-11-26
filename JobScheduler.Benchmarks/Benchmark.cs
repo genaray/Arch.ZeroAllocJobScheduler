@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // The old runner measures the obsolete producer API on purpose.
 using System.Diagnostics;
 using System.Numerics;
 using BenchmarkDotNet.Jobs;
@@ -232,6 +233,18 @@ public class Benchmark
         // config = config.WithOptions(ConfigOptions.DisableOptimizationsValidator);
         // BenchmarkRunner.Run<JobSchedulerBenchmark>(config);
         // return;
+        if (args.Length > 0 && args[0] == "report")
+        {
+            SchedulerReport.Run();
+            return;
+        }
+
+        if (args.Length > 0)
+        {
+            BenchmarkSwitcher.FromAssembly(typeof(Benchmark).Assembly).Run(args);
+            return;
+        }
+
         for (var i = 0;; i++)
         {
             // CorrectnessTestJob();

@@ -67,7 +67,8 @@ internal class WorkStealingDeque<T>
 
     // This must be specifically atomically accessed/modified because c# doesn't support volatile longs.
     // Use Volatile.Read/Volatile.Write, which is OK because _bottom is only written from one processor.
-    private long _bottom = 0;
+    // Both counters live on their own cache lines: stealers hammer _top while the owner writes _bottom.
+    private PaddedLong _bottom;
 
     // The same should apply to _top, but it doesn't. I don't know why.
     // The original algorithm uses volatile to read _top and CAS to write _top.
@@ -86,7 +87,7 @@ internal class WorkStealingDeque<T>
     // (It's not an issue with the volatile modifier vs. the Volatile class; volatile modifier on ints fails as well)
     // Nhat et al. [2] might have some insight into this, hidden inside the C++ code, but it's far more low-level than
     // we get here, and therefore of limited use.
-    private long _top = 0;
+    private PaddedLong _top;
 
     // According to section 2.3, we keep a cache of the last top value, to guess at the size of the Deque
     // so we don't have to look at _top every time.
@@ -102,14 +103,25 @@ internal class WorkStealingDeque<T>
     /// <param name="capacity"></param>
     public WorkStealingDeque(int capacity)
     {
-        _activeArray = new CircularArray<T>((int)Math.Ceiling(Math.Log(capacity, 2)));
+        _activeArray = new CircularArray<T>(CeilingLog2(capacity));
+    }
+
+    private static int CeilingLog2(int value)
+    {
+        var log = 0;
+        while ((1 << log) < value)
+        {
+            log++;
+        }
+
+        return log;
     }
 
     // Is oldVal equal to our current top? If so, we're good; exchange them and return true. If not, we went
     // out of date at some point. Don't exchange them, and return false.
     private bool CASTop(long oldVal, long newVal)
     {
-        return Interlocked.CompareExchange(ref _top, newVal, oldVal) == oldVal;
+        return Interlocked.CompareExchange(ref _top.Value, newVal, oldVal) == oldVal;
     }
 
     /// <summary>
@@ -122,7 +134,7 @@ internal class WorkStealingDeque<T>
     /// <param name="item">The item to add.</param>
     public void PushBottom(T item)
     {
-        var b = Volatile.Read(ref _bottom);
+        var b = Volatile.Read(ref _bottom.Value);
         var a = _activeArray;
 
         // we use the cached value per section 2.3, to avoid a blocking top read
@@ -130,7 +142,7 @@ internal class WorkStealingDeque<T>
         if (sizeUpperBound >= a.Capacity - 1)
         {
             // we think we might need a resize, but we're not sure, so access the volatile variable.
-            var t = Interlocked.Read(ref _top);
+            var t = Interlocked.Read(ref _top.Value);
             _lastTopValue = t; // cache it
             var actualSize = b - t;
             if (actualSize >= a.Capacity - 1)
@@ -144,7 +156,7 @@ internal class WorkStealingDeque<T>
 
         // Incrementing the bottom is always safe, because Steal never changes bottom.
         // Steal can only ever change top.
-        Volatile.Write(ref _bottom, b + 1);
+        Volatile.Write(ref _bottom.Value, b + 1);
     }
 
     /// <summary>
@@ -161,8 +173,15 @@ internal class WorkStealingDeque<T>
         // we make no guarantees about what this even does if we return false
         item = default!;
 
-        var b = Volatile.Read(ref _bottom);
+        var b = Volatile.Read(ref _bottom.Value);
         var a = _activeArray;
+
+        // Idle workers call this constantly. If we are empty, leave early without writing _bottom, which stealers are reading.
+        // _top never decrements, so a stale read can only overestimate the size, never make a filled deque look empty.
+        if (b - Volatile.Read(ref _top.Value) <= 0)
+        {
+            return false;
+        }
 
         // we're popping, so decrement the bottom in advance.
         // Doing this in advance ensures that we "reserve space" in the size, so that even if someone steals,
@@ -170,16 +189,16 @@ internal class WorkStealingDeque<T>
         // At the end of this method, if we need to adjust this (i.e. there ended up being nothing to steal)
         // we resolve this.
         b--;
-        Volatile.Write(ref _bottom, b);
+        Volatile.Write(ref _bottom.Value, b);
 
         // check the size...
-        var t = Interlocked.Read(ref _top);
+        var t = Interlocked.Read(ref _top.Value);
         var size = b - t;
 
         // if we were empty before, we're still empty, so we just make sure we're canon (top == bottom).
         if (size < 0)
         {
-            Volatile.Write(ref _bottom, t);
+            Volatile.Write(ref _bottom.Value, t);
             return false;
         }
 
@@ -199,12 +218,12 @@ internal class WorkStealingDeque<T>
         {
             // We lost the race, and the queue is now empty.
             // Reset to empty canon:
-            Volatile.Write(ref _bottom, t + 1);
+            Volatile.Write(ref _bottom.Value, t + 1);
             return false;
         }
 
         // We won the race! Return the item and reset to canon.
-        Volatile.Write(ref _bottom, t + 1);
+        Volatile.Write(ref _bottom.Value, t + 1);
         item = popped;
         return true;
     }
@@ -222,8 +241,17 @@ internal class WorkStealingDeque<T>
     {
         // We make no guarantees about what this even does if we return false
         item = default!;
-        var t = Interlocked.Read(ref _top);
-        var b = Volatile.Read(ref _bottom);
+
+        // Idle workers poll every queue constantly. Interlocked.Read requires exclusive access to the cache line of _top,
+        // which would make all those polls fight with the owner and with each other. A plain read is enough to rule out empty queues.
+        // If it is outdated we only give up too early, which is allowed.
+        if (Volatile.Read(ref _bottom.Value) - Volatile.Read(ref _top.Value) <= 0)
+        {
+            return false;
+        }
+
+        var t = Interlocked.Read(ref _top.Value);
+        var b = Volatile.Read(ref _bottom.Value);
         // In case the array gets resized, we grab a reference to the old one.
         // That will protect it from the GC while we do this method.
         // Since the array (in this implementation) only gets resized on push, the top index must be where we expect.
@@ -254,6 +282,6 @@ internal class WorkStealingDeque<T>
 
     public int Size()
     {
-        return (int)(Volatile.Read(ref _bottom) - Interlocked.Read(ref _top));
+        return (int)(Volatile.Read(ref _bottom.Value) - Volatile.Read(ref _top.Value));
     }
 }
