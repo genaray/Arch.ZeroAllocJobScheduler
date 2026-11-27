@@ -169,6 +169,77 @@ internal class JobHandleGenerationTests
         Assert.That(staleHandles.Take(staleHandles.Count - 1), Has.All.Matches<JobHandle>(handle => handle.IsFinished));
     }
 
+    [Test]
+    public void DefaultHandle_BelongsToNoJob_AndCountsAsFinished()
+    {
+        using var jobScheduler = new JobScheduler();
+
+        // The default handle points to slot zero, so make sure that slot is in use by an unfinished job.
+        var scheduled = new List<JobHandle>();
+        JobHandle running;
+        do
+        {
+            running = jobScheduler.Schedule(new TestJob(0));
+            scheduled.Add(running);
+        }
+        while (running.Index != default(JobHandle).Index && scheduled.Count < ushort.MaxValue);
+        Assert.That(running.IsFinished, Is.False, "the test needs slot zero to be in use");
+
+        JobHandle none = default;
+
+        Assert.That(none.IsFinished, Is.True);
+        Assert.That(jobScheduler.Cancel(none), Is.False);
+        Assert.That(jobScheduler.IsCancelled(none), Is.False);
+        Assert.Throws<ArgumentException>(() => jobScheduler.Flush(none));
+        AssertReturnsQuickly(() => jobScheduler.Wait(none));
+
+        foreach (var handle in scheduled)
+        {
+            jobScheduler.Flush(handle);
+        }
+
+        jobScheduler.Wait(scheduled.ToArray());
+    }
+
+    [Test]
+    public void AddDependency_OnTheDefaultHandle_HasNothingToWaitFor()
+    {
+        using var jobScheduler = new JobScheduler();
+        var executed = false;
+        var dependent = jobScheduler.Schedule(new TestJob(1, () => executed = true));
+
+        jobScheduler.AddDependency(dependent, default);
+
+        jobScheduler.Flush(dependent);
+        jobScheduler.Wait(dependent);
+        Assert.That(executed, Is.True);
+    }
+
+    [Test]
+    public void Generations_NeverBecomeZero()
+    {
+        using var jobScheduler = new JobScheduler();
+
+        for (var i = 0; i < ushort.MaxValue * 2 + 10; i++)
+        {
+            var handle = RunToCompletion(jobScheduler);
+            Assert.That(handle.Generation, Is.Not.Zero);
+        }
+    }
+
+    [Test]
+    public void ThreadCount_IsTheAmountOfWorkers()
+    {
+        using var jobScheduler = new JobScheduler(3);
+
+        Assert.That(jobScheduler.ThreadCount, Is.EqualTo(3));
+    }
+
+    private static void AssertReturnsQuickly(Action action)
+    {
+        Assert.That(Task.Run(action).Wait(Timeout), Is.True, "waiting for a finished job has to return immediately");
+    }
+
     private struct NoOpStructJob : IJob
     {
         public void Execute()

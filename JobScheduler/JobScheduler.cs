@@ -53,6 +53,14 @@ public partial class JobScheduler : IDisposable
     internal List<Worker> Workers { get; } = new();
 
     /// <summary>
+    /// The amount of worker threads. Threads that wait for jobs help them, so up to this many plus one thread run jobs at the same time.
+    /// </summary>
+    public int ThreadCount
+    {
+        get => Workers.Count;
+    }
+
+    /// <summary>
     /// Puts <see cref="Workers"/> to sleep while there is no work and wakes them up when there is.
     /// </summary>
     internal IdleWorkers IdleWorkers { get; }

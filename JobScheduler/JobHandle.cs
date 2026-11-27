@@ -9,7 +9,8 @@ namespace Schedulers;
 /// <remarks>
 /// The data of all handles is stored in arrays, one per field, and a <see cref="JobHandle"/> is an index into them.
 /// Handles are recycled once their job has finished. To tell an old <see cref="JobHandle"/> from the new one that reuses
-/// its slot, every slot has a generation which changes with every recycling.
+/// its slot, every slot has a generation which changes with every recycling. Generation zero is never used by a job, so the
+/// default <see cref="JobHandle"/> counts as finished and can be used for "no job".
 /// </remarks>
 public class JobHandleSoaPool
 {
@@ -18,6 +19,11 @@ public class JobHandleSoaPool
     /// The lower 16 bits of <see cref="_status"/> hold the generation.
     /// </summary>
     private const int CancelledBit = 1 << 16;
+
+    /// <summary>
+    /// The generation every slot starts with. Zero is skipped, as it marks the default <see cref="JobHandle"/>.
+    /// </summary>
+    private const ushort FirstGeneration = 1;
 
     /// <summary>
     /// An array that stores the parent of each <see cref="JobHandle"/>.
@@ -95,6 +101,7 @@ public class JobHandleSoaPool
         UnfinishedJobs = new int[MaxCount];
         Jobs = new IJob[MaxCount];
         _status = new int[MaxCount];
+        Array.Fill(_status, FirstGeneration);
     }
 
     /// <summary>
@@ -154,7 +161,9 @@ public class JobHandleSoaPool
     internal bool IsFinished(JobHandle handle)
     {
         // Checked in this order: if the slot is recycled in between, the generation changes and we are told so on the next check.
-        return GetGeneration(handle.Index) != handle.Generation || Volatile.Read(ref UnfinishedJobs[handle.Index]) <= 0;
+        return handle.Generation == 0
+               || GetGeneration(handle.Index) != handle.Generation
+               || Volatile.Read(ref UnfinishedJobs[handle.Index]) <= 0;
     }
 
     /// <summary>
@@ -250,6 +259,11 @@ public class JobHandleSoaPool
         {
             var current = Volatile.Read(ref status);
             var next = (ushort)(current + 1);
+            if (next == 0)
+            {
+                next = FirstGeneration;
+            }
+
             if (Interlocked.CompareExchange(ref status, next, current) != current)
             {
                 continue;
@@ -272,6 +286,7 @@ public class JobHandleSoaPool
 /// <remarks>
 /// A handle is only valid until its job has finished. After that its slot is recycled for other jobs. The generation lets
 /// the scheduler recognize such a stale handle: waiting for it returns immediately, cancelling it does nothing.
+/// The default handle belongs to no job and counts as finished.
 /// </remarks>
 public struct JobHandle
 {
